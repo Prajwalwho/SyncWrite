@@ -1,101 +1,180 @@
 import { describe, it, expect } from 'vitest';
-import { applyOp, transformAgainst, transformSequence } from './operations.js';
+import {
+    apply, compose, transform, transformIndex, fromDiff,
+    baseLength, targetLength, isValidOp, isNoop,
+} from './operations.js';
 
-describe('applyOp', () => {
-  it('inserts text at the correct position', () => {
-    expect(applyOp('hello world', { type: 'insert', pos: 5, text: ',' })).toBe('hello, world');
-  });
+// ---- small seeded random generator so fuzz failures can be reproduced --------
+const makeRandom = (seed) => () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+};
+const randomText = (rnd, max) => {
+    const chars = 'abcdefgh XY\n😀';
+    let s = '';
+    const n = Math.floor(rnd() * max);
+    for (let i = 0; i < n; i++) s += chars[Math.floor(rnd() * 10)]; // skip emoji half
+    return s;
+};
+// random edit of `doc`: built from a random "after" text, like a real textarea
+const randomOp = (rnd, doc) => {
+    let after = doc;
+    const edits = 1 + Math.floor(rnd() * 3);
+    for (let e = 0; e < edits; e++) {
+        const pos = Math.floor(rnd() * (after.length + 1));
+        const del = Math.floor(rnd() * Math.min(5, after.length - pos + 1));
+        after = after.slice(0, pos) + randomText(rnd, 4) + after.slice(pos + del);
+    }
+    return fromDiff(doc, after);
+};
 
-  it('deletes text at the correct position', () => {
-    expect(applyOp('hello world', { type: 'delete', pos: 5, length: 6 })).toBe('hello');
-  });
+describe('apply', () => {
+    it('inserts, deletes and retains', () => {
+        expect(apply('hello world', [5, ',', 6])).toBe('hello, world');
+        expect(apply('hello world', [5, -6])).toBe('hello');
+        expect(apply('hello world', [6, 'X', -5])).toBe('hello X');
+    });
+
+    it('refuses an op made for a different document length', () => {
+        expect(() => apply('hello', [10, 'x'])).toThrow();
+    });
 });
 
-describe('transformAgainst — insert vs insert', () => {
-  it('shifts a later insert forward when another insert lands before it', () => {
-    const op = { type: 'insert', pos: 5, text: 'X', clientId: 'b' };
-    const other = { type: 'insert', pos: 2, text: 'YY', clientId: 'a' };
-    expect(transformAgainst(op, other)).toEqual({ ...op, pos: 7 });
-  });
+describe('fromDiff', () => {
+    it('handles typing, deleting and replacing a selection', () => {
+        const cases = [
+            ['hello', 'hellxo'],
+            ['hello', 'hllo'],
+            ['hello world', 'hello X'], // select "world", type X (was broken before)
+            ['', 'abc'],
+            ['abc', ''],
+            ['aaa', 'aaaa'],
+            ['hi 😀', 'hi 😃'],
+        ];
+        for (const [before, after] of cases) {
+            const op = fromDiff(before, after);
+            expect(baseLength(op)).toBe(before.length);
+            expect(apply(before, op)).toBe(after);
+        }
+    });
 
-  it('does not shift an earlier insert', () => {
-    const op = { type: 'insert', pos: 2, text: 'X', clientId: 'a' };
-    const other = { type: 'insert', pos: 5, text: 'YY', clientId: 'b' };
-    expect(transformAgainst(op, other)).toEqual(op);
-  });
-
-  it('breaks ties at the same position using clientId ordering', () => {
-    const opA = { type: 'insert', pos: 3, text: 'A', clientId: 'a' };
-    const opB = { type: 'insert', pos: 3, text: 'B', clientId: 'b' };
-    // 'a' < 'b', so A stays, B shifts forward by A's length
-    expect(transformAgainst(opA, opB)).toEqual(opA);
-    expect(transformAgainst(opB, opA)).toEqual({ ...opB, pos: 4 });
-  });
+    it('returns a no-op when nothing changed', () => {
+        expect(fromDiff('same', 'same')).toEqual([4]);
+        expect(fromDiff('', '')).toEqual([]);
+        expect(isNoop(fromDiff('same', 'same'))).toBe(true);
+        expect(isNoop([2, 'x', 2])).toBe(false);
+    });
 });
 
-describe('transformAgainst — delete vs delete', () => {
-  it('shortens an overlapping later delete', () => {
-    const op = { type: 'delete', pos: 3, length: 5, clientId: 'a' };
-    const other = { type: 'delete', pos: 5, length: 5, clientId: 'b' };
-    expect(transformAgainst(op, other)).toEqual({ ...op, length: 2 });
-  });
+describe('transform — cases that used to break', () => {
+    const converge = (doc, a, b) => {
+        const [a2, b2] = transform(a, b);
+        return [apply(apply(doc, a), b2), apply(apply(doc, b), a2)];
+    };
 
-  it('shifts a delete positioned after another delete', () => {
-    const op = { type: 'delete', pos: 10, length: 2, clientId: 'a' };
-    const other = { type: 'delete', pos: 2, length: 3, clientId: 'b' };
-    expect(transformAgainst(op, other)).toEqual({ ...op, pos: 7 });
-  });
+    it('two users delete the same character (used to crash the server)', () => {
+        const [x, y] = converge('hello', [4, -1], [4, -1]);
+        expect(x).toBe('hell');
+        expect(y).toBe('hell');
+    });
 
-  it('cancels out an identical concurrent delete', () => {
-    const op = { type: 'delete', pos: 4, length: 3, clientId: 'a' };
-    const other = { type: 'delete', pos: 4, length: 3, clientId: 'b' };
-    expect(transformAgainst(op, other)).toBeNull();
-  });
+    it('a big delete that contains a smaller delete', () => {
+        const [x, y] = converge('abcdefghijklmn', [3, -10, 1], [5, -2, 7]);
+        expect(x).toBe(y);
+        expect(x).toBe('abcn');
+    });
+
+    it('two deletes that partly overlap', () => {
+        const [x, y] = converge('abcdefghijkl', [5, -5, 2], [2, -6, 4]);
+        expect(x).toBe(y);
+        expect(x).toBe('abkl');
+    });
+
+    it('someone types inside text another person is deleting', () => {
+        const [x, y] = converge('abcdef', [1, -3, 2], [2, 'X', 4]);
+        expect(x).toBe(y);
+        expect(x).toBe('aXef'); // the deleted text goes, the new "X" survives
+    });
+
+    it('both insert at the same spot: first argument always goes first', () => {
+        const [x, y] = converge('ab', [1, 'A', 1], [1, 'B', 1]);
+        expect(x).toBe('aABb');
+        expect(y).toBe('aABb');
+    });
 });
 
-describe('transformAgainst — insert vs delete / delete vs insert', () => {
-  it('keeps an insert in place if it lands at or before a concurrent delete', () => {
-    const op = { type: 'insert', pos: 2, text: 'X', clientId: 'a' };
-    const other = { type: 'delete', pos: 5, length: 3, clientId: 'b' };
-    expect(transformAgainst(op, other)).toEqual(op);
-  });
-
-  it('shifts an insert back if it lands after a concurrent delete', () => {
-    const op = { type: 'insert', pos: 10, text: 'X', clientId: 'a' };
-    const other = { type: 'delete', pos: 2, length: 4, clientId: 'b' };
-    expect(transformAgainst(op, other)).toEqual({ ...op, pos: 6 });
-  });
-
-  it('shifts a delete forward if a concurrent insert lands before it', () => {
-    const op = { type: 'delete', pos: 5, length: 2, clientId: 'a' };
-    const other = { type: 'insert', pos: 2, text: 'YY', clientId: 'b' };
-    expect(transformAgainst(op, other)).toEqual({ ...op, pos: 7 });
-  });
+describe('transformIndex (cursor positions)', () => {
+    it('moves a cursor after text inserted before it', () => {
+        expect(transformIndex(5, [2, 'XYZ', 8])).toBe(8);
+    });
+    it('does not move a cursor when text is inserted after it', () => {
+        expect(transformIndex(1, [2, 'XYZ', 8])).toBe(1);
+    });
+    it('pulls a cursor back when text before it is deleted', () => {
+        expect(transformIndex(6, [1, -3, 6])).toBe(3);
+    });
+    it('puts a cursor inside deleted text at the start of the deletion', () => {
+        expect(transformIndex(3, [1, -4, 5])).toBe(1);
+    });
 });
 
-describe('convergence — the property that actually matters', () => {
-  it('produces the same final document regardless of operation order', () => {
-    const base = 'hello world';
-    const opA = { type: 'insert', pos: 5, text: ',', clientId: 'a' };
-    const opB = { type: 'insert', pos: 11, text: '!', clientId: 'b' };
+describe('isValidOp (server-side safety check)', () => {
+    it('accepts real ops and rejects junk', () => {
+        expect(isValidOp([3, 'a', -2])).toBe(true);
+        expect(isValidOp([])).toBe(true);
+        expect(isValidOp('hello')).toBe(false);
+        expect(isValidOp([0])).toBe(false);
+        expect(isValidOp([1.5])).toBe(false);
+        expect(isValidOp([''])).toBe(false);
+        expect(isValidOp([{ type: 'insert' }])).toBe(false);
+        expect(isValidOp(['x'.repeat(200001)])).toBe(false);
+    });
+});
 
-    // Client A applies its own op locally, then applies B transformed against A
-    const clientAView = applyOp(applyOp(base, opA), transformAgainst(opB, opA));
+describe('fuzz: thousands of random concurrent edits', () => {
+    it('transform always converges', () => {
+        const rnd = makeRandom(42);
+        for (let i = 0; i < 5000; i++) {
+            const doc = randomText(rnd, 30);
+            const a = randomOp(rnd, doc);
+            const b = randomOp(rnd, doc);
+            const [a2, b2] = transform(a, b);
+            expect(apply(apply(doc, a), b2)).toBe(apply(apply(doc, b), a2));
+        }
+    });
 
-    // Client B applies its own op locally, then applies A transformed against B
-    const clientBView = applyOp(applyOp(base, opB), transformAgainst(opA, opB));
+    it('compose gives the same result as applying one after another', () => {
+        const rnd = makeRandom(7);
+        for (let i = 0; i < 5000; i++) {
+            const doc = randomText(rnd, 30);
+            const a = randomOp(rnd, doc);
+            const mid = apply(doc, a);
+            const b = randomOp(rnd, mid);
+            const ab = compose(a, b);
+            expect(baseLength(ab)).toBe(doc.length);
+            expect(targetLength(ab)).toBe(apply(mid, b).length);
+            expect(apply(doc, ab)).toBe(apply(mid, b));
+        }
+    });
 
-    expect(clientAView).toBe(clientBView);
-  });
+    it('a client with several unsent edits stays in sync with the server', () => {
+        // simulate: client composes edits while one is in flight, server has
+        // other users' edits; both sides must end with the same text
+        const rnd = makeRandom(99);
+        for (let i = 0; i < 2000; i++) {
+            const doc = randomText(rnd, 30);
+            const mine1 = randomOp(rnd, doc);
+            const mine2 = randomOp(rnd, apply(doc, mine1));
+            const mine = compose(mine1, mine2);
+            const theirs = randomOp(rnd, doc);
 
-  it('converges correctly with an insert and a delete happening concurrently', () => {
-    const base = 'the quick fox';
-    const opInsert = { type: 'insert', pos: 4, text: 'very ', clientId: 'a' };
-    const opDelete = { type: 'delete', pos: 10, length: 4, clientId: 'b' }; // deletes "fox"
+            const [mineOnServer] = transform(mine, theirs);
+            const serverText = apply(apply(doc, theirs), mineOnServer);
 
-    const clientAView = applyOp(applyOp(base, opInsert), transformAgainst(opDelete, opInsert));
-    const clientBView = applyOp(applyOp(base, opDelete), transformAgainst(opInsert, opDelete));
+            const [, theirsOnClient] = transform(mine, theirs);
+            const clientText = apply(apply(doc, mine), theirsOnClient);
 
-    expect(clientAView).toBe(clientBView);
-  });
+            expect(clientText).toBe(serverText);
+        }
+    });
 });
