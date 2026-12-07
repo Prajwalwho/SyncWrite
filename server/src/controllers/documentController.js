@@ -61,7 +61,8 @@ export const getDocumentById = async (req, res) => {
   }
 };
 
-// Renames a document. The text itself is edited live through the socket.
+// Renames a document and tells everyone who has it open.
+// The text itself is edited live through the socket.
 export const updateDocument = async (req, res) => {
   try {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
@@ -80,6 +81,13 @@ export const updateDocument = async (req, res) => {
     const title = typeof req.body.title === 'string' ? req.body.title.trim().slice(0, 200) : '';
     document.title = title || 'Untitled document';
     const updated = await document.save();
+
+    const io = req.app.get('io');
+    if (io) {
+      const documentId = String(updated._id);
+      io.to(documentId).emit('title-updated', { documentId, title: updated.title });
+    }
+
     res.json({ _id: updated._id, title: updated.title, updatedAt: updated.updatedAt });
   } catch (error) {
     res.status(400).json({ message: error.message });

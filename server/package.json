@@ -1,8 +1,12 @@
 {
   "name": "collaborative-text-editor-server",
   "version": "1.0.0",
-  "description": "Backend server for real-time collaborative text editor",
+  "description": "Backend server for SyncWrite, a real-time collaborative text editor",
+  "type": "module",
   "main": "src/server.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",

@@ -1,75 +1,34 @@
-const BASE_URL = import.meta.env.VITE_API_URL;
+import { request } from './http';
 
-const handleResponse = async (response) => {
-  if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.message || 'Something went wrong');
-  }
-  return response.json();
-};
+export const getDocuments = () => request('/documents');
 
-const authHeaders = () => {
-  const token = localStorage.getItem('token');
-  return {
-    'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-};
-
-export const getDocuments = async () => {
-  const response = await fetch(`${BASE_URL}/documents`, {
-    headers: authHeaders(),
-  });
-  return handleResponse(response);
-};
-
-export const createDocument = async (payload) => {
-  const response = await fetch(`${BASE_URL}/documents`, {
+export const createDocument = (payload) =>
+  request('/documents', {
     method: 'POST',
-    headers: authHeaders(),
     body: JSON.stringify(payload),
   });
-  return handleResponse(response);
-};
 
-export const getDocument = async (id) => {
-  const response = await fetch(`${BASE_URL}/documents/${id}`, {
-    headers: authHeaders(),
-  });
-  return handleResponse(response);
-};
+export const getDocument = (id) => request(`/documents/${id}`);
 
-export const updateDocument = async (id, payload) => {
-  const response = await fetch(`${BASE_URL}/documents/${id}`, {
+export const updateDocument = (id, payload) =>
+  request(`/documents/${id}`, {
     method: 'PUT',
-    headers: authHeaders(),
     body: JSON.stringify({ title: payload.title }),
   });
-  return handleResponse(response);
-};
 
-export const deleteDocument = async (id) => {
-    const response = await fetch(`${BASE_URL}/documents/${id}`, {
-        method: 'DELETE',
-        headers: authHeaders(),
-    });
-    return handleResponse(response);
-};
+export const deleteDocument = (id) =>
+  request(`/documents/${id}`, {
+    method: 'DELETE',
+  });
 
-export const shareDocument = async (id, payload) => {
-  const response = await fetch(`${BASE_URL}/documents/${id}/share`, {
+export const shareDocument = (id, payload) =>
+  request(`/documents/${id}/share`, {
     method: 'PATCH',
-    headers: authHeaders(),
     body: JSON.stringify(payload),
   });
-  return handleResponse(response);
-};
 
-export const removeCollaborator = async (id, collaboratorId) => {
-  const response = await fetch(`${BASE_URL}/documents/${id}/collaborators/remove`, {
+export const removeCollaborator = (id, collaboratorId) =>
+  request(`/documents/${id}/collaborators/remove`, {
     method: 'PATCH',
-    headers: authHeaders(),
     body: JSON.stringify({ collaboratorId }),
   });
-  return handleResponse(response);
-};

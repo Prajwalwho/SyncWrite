@@ -53,6 +53,7 @@ const DocumentEditor = ({ documentId, onBack }) => {
 
 const Editor = ({ meta, onBack, documentId }) => {
     const textareaRef = useRef(null);
+    const titleInputRef = useRef(null);
     const doc = useOperationalDocument(documentId, socket, textareaRef);
     const { otherUsers } = usePresence(documentId, socket);
     const { cursors, emitCursor } = useCursors(documentId, socket, textareaRef, doc);
@@ -89,6 +90,19 @@ const Editor = ({ meta, onBack, documentId }) => {
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+
+    // someone else renamed the document
+    useEffect(() => {
+        const handleTitleUpdated = ({ documentId: id, title: newTitle }) => {
+            if (id !== documentId) return;
+            const typingTitle = document.activeElement === titleInputRef.current || titleTimerRef.current;
+            if (typingTitle) return; // never overwrite what this user is typing
+            setTitle(newTitle);
+            latestTitleRef.current = newTitle;
+        };
+        socket.on('title-updated', handleTitleUpdated);
+        return () => socket.off('title-updated', handleTitleUpdated);
+    }, [documentId]);
 
     // ---- remote cursor markers -------------------------------------------------
     useEffect(() => {
@@ -132,6 +146,7 @@ const Editor = ({ meta, onBack, documentId }) => {
             </div>
 
             <input
+                ref={titleInputRef}
                 type="text"
                 value={title}
                 onChange={(e) => handleTitleChange(e.target.value)}
