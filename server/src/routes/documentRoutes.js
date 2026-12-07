@@ -5,8 +5,7 @@ import {
   getDocumentById,
   updateDocument,
   deleteDocument,
-  shareDocument,
-  removeCollaborator, // NEW
+  updateSharing,
 } from '../controllers/documentController.js';
 import { requireAuth } from '../middleware/authMiddleware.js';
 
@@ -19,7 +18,6 @@ router.post('/', createDocument);
 router.get('/:id', getDocumentById);
 router.put('/:id', updateDocument);
 router.delete('/:id', deleteDocument);
-router.patch('/:id/share', shareDocument); // NEW
-router.patch('/:id/collaborators/remove', removeCollaborator);
+router.patch('/:id/share', updateSharing);
 
 export default router;

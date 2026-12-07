@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import Document from '../models/Document.js';
 import User from '../models/User.js';
 import { loadDocument, saveDocument } from '../utils/documentStore.js';
+import { getRole, canEdit, ACCESS_FIELDS } from '../utils/access.js';
 import {
   createServerDocument,
   receiveOperation,
@@ -13,14 +14,6 @@ import {
 
 const SAVE_DELAY_MS = 2000; // while people type, save at most every 2 seconds
 const COLORS = ['#e63946', '#2a9d8f', '#e9a23b', '#457b9d', '#f4a261', '#8338ec', '#3a86ff', '#fb5607'];
-
-// Who may open a document. (Phase 3 adds a separate "can view" role.)
-const getRole = (doc, user) => {
-  if (doc.owner.equals(user._id)) return 'owner';
-  if (doc.collaborators.some((c) => c.equals(user._id))) return 'editor';
-  if (doc.isPublic) return 'editor';
-  return null;
-};
 
 const registerDocumentSocket = (io) => {
   const liveDocuments = new Map(); // documentId -> server document + { dirty, saveTimer }
@@ -38,6 +31,11 @@ const registerDocumentSocket = (io) => {
     });
     return run;
   };
+
+  const socketsInRoom = (documentId) =>
+    [...(io.sockets.adapter.rooms.get(documentId) || [])]
+      .map((id) => io.sockets.sockets.get(id))
+      .filter(Boolean);
 
   // ---- live documents in memory ------------------------------------------------
 
@@ -116,10 +114,42 @@ const registerDocumentSocket = (io) => {
   const leave = (socket, documentId) => {
     if (!socket.data.documents.has(documentId)) return;
     socket.data.documents.delete(documentId);
+    socket.data.roles.delete(documentId);
     socket.leave(documentId);
     presence.get(documentId)?.delete(socket.id);
     broadcastPresence(documentId);
     releaseIfEmpty(documentId);
+  };
+
+  // ---- called by the REST API when sharing changes or a document is deleted ------
+
+  const refreshAccess = async (documentId) => {
+    const doc = await Document.findById(documentId).select(ACCESS_FIELDS);
+    for (const socket of socketsInRoom(documentId)) {
+      const role = doc ? getRole(doc, socket.user._id) : null;
+      if (!role) {
+        socket.emit('access-revoked', { documentId });
+        leave(socket, documentId);
+      } else if (socket.data.roles.get(documentId) !== role) {
+        socket.data.roles.set(documentId, role);
+        socket.emit('role-updated', { documentId, role });
+      }
+    }
+  };
+
+  const documentDeleted = async (documentId) => {
+    for (const socket of socketsInRoom(documentId)) {
+      socket.emit('document-deleted', { documentId });
+      socket.data.documents.delete(documentId);
+      socket.data.roles.delete(documentId);
+      socket.leave(documentId);
+    }
+    await withLock(documentId, async () => {
+      const live = liveDocuments.get(documentId);
+      if (live) clearTimeout(live.saveTimer);
+      liveDocuments.delete(documentId); // never save a deleted document
+      presence.delete(documentId);
+    });
   };
 
   // ---- authentication: every connection must carry a valid login token ----------
@@ -140,6 +170,7 @@ const registerDocumentSocket = (io) => {
 
   io.on('connection', (socket) => {
     socket.data.documents = new Set(); // documents this socket has joined (access checked)
+    socket.data.roles = new Map();     // documentId -> 'owner' | 'editor' | 'viewer'
 
     // Never let one bad message crash the whole server.
     const safe = (handler) => async (payload) => {
@@ -156,12 +187,13 @@ const registerDocumentSocket = (io) => {
         socket.emit('document-error', { message: 'Invalid document link' });
         return;
       }
-      const doc = await Document.findById(documentId).select('title owner collaborators isPublic');
+      const doc = await Document.findById(documentId).select(ACCESS_FIELDS);
       if (!doc) {
         socket.emit('document-error', { message: 'This document no longer exists' });
         return;
       }
-      if (!getRole(doc, socket.user)) {
+      const role = getRole(doc, socket.user._id);
+      if (!role) {
         socket.emit('document-error', { message: 'You do not have access to this document' });
         return;
       }
@@ -176,6 +208,7 @@ const registerDocumentSocket = (io) => {
 
         socket.join(documentId);
         socket.data.documents.add(documentId);
+        socket.data.roles.set(documentId, role);
         if (!presence.has(documentId)) presence.set(documentId, new Map());
         const users = presence.get(documentId);
         const existing = users.get(socket.id);
@@ -208,6 +241,10 @@ const registerDocumentSocket = (io) => {
     socket.on('submit-operation', safe(async ({ documentId, revision, op, opId }) => {
       if (!socket.data.documents.has(documentId)) {
         socket.emit('operation-error', { opId, message: 'Not connected to this document', resync: true });
+        return;
+      }
+      if (!canEdit(socket.data.roles.get(documentId))) {
+        socket.emit('operation-error', { opId, message: 'You can only view this document', resync: true });
         return;
       }
 
@@ -258,7 +295,7 @@ const registerDocumentSocket = (io) => {
     });
   });
 
-  return { flushAll };
+  return { flushAll, refreshAccess, documentDeleted };
 };
 
 export default registerDocumentSocket;

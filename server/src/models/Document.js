@@ -13,6 +13,15 @@ const HistoryEntrySchema = new mongoose.Schema(
   { _id: false }
 );
 
+// A person the owner invited, with what they are allowed to do.
+const MemberSchema = new mongoose.Schema(
+  {
+    user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    role: { type: String, enum: ['editor', 'viewer'], default: 'editor' },
+  },
+  { _id: false }
+);
+
 const DocumentSchema = new mongoose.Schema(
   {
     title: {
@@ -38,6 +47,17 @@ const DocumentSchema = new mongoose.Schema(
       ref: 'User',
       required: true,
     },
+    members: {
+      type: [MemberSchema],
+      default: [],
+    },
+    // What anyone with the link gets. Not set on older documents
+    // (utils/access.js falls back to `isPublic` for those).
+    linkAccess: {
+      type: String,
+      enum: ['none', 'viewer', 'editor'],
+    },
+    // ---- older fields, kept so existing documents keep working ----
     collaborators: [{
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',

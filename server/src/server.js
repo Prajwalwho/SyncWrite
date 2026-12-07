@@ -22,10 +22,11 @@ const startServer = async () => {
     },
   });
 
-  // lets REST controllers send live updates (e.g. title changes)
+  // lets REST controllers send live updates (title changes, sharing, deletes)
   app.set('io', io);
 
-  const { flushAll } = registerDocumentSocket(io);
+  const { flushAll, refreshAccess, documentDeleted } = registerDocumentSocket(io);
+  app.set('documentEvents', { refreshAccess, documentDeleted });
 
   // Render stops the server on every deploy and when it goes to sleep.
   // Save every open document before exiting so no typing is lost.

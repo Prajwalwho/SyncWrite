@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { login, signup } from '../api/authService';
 import { useAuth } from '../context/AuthContext';
 
-const Login = () => {
+const Login = ({ notice }) => {
   const [isSignup, setIsSignup] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -30,6 +30,7 @@ const Login = () => {
   return (
     <div className="auth-page" style={{ maxWidth: '360px', margin: '80px auto', padding: '24px' }}>
       <h2>{isSignup ? 'Create an account' : 'Log in'}</h2>
+      {notice && <div className="banner banner-info" style={{ marginBottom: '16px' }}>{notice}</div>}
       <form onSubmit={handleSubmit}>
         {isSignup && (
           <div style={{ marginBottom: '12px' }}>
@@ -64,7 +65,7 @@ const Login = () => {
             style={{ width: '100%', padding: '8px' }}
           />
         </div>
-        {error && <div style={{ color: 'red', marginBottom: '12px' }}>{error}</div>}
+        {error && <div className="form-error" style={{ marginBottom: '12px' }}>{error}</div>}
         <button type="submit" disabled={loading} className="btn" style={{ width: '100%' }}>
           {loading ? 'Please wait...' : isSignup ? 'Sign up' : 'Log in'}
         </button>
@@ -73,8 +74,8 @@ const Login = () => {
         {isSignup ? 'Already have an account?' : "Don't have an account?"}{' '}
         <button
           type="button"
+          className="link-btn"
           onClick={() => { setIsSignup(!isSignup); setError(''); }}
-          style={{ background: 'none', border: 'none', color: 'blue', cursor: 'pointer', textDecoration: 'underline' }}
         >
           {isSignup ? 'Log in' : 'Sign up'}
         </button>

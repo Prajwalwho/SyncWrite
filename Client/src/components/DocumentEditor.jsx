@@ -40,9 +40,9 @@ const DocumentEditor = ({ documentId, onBack }) => {
 
     if (loadError) {
         return (
-            <div style={{ textAlign: 'center', marginTop: '80px' }}>
+            <div className="center-message">
                 <h2>Can't open this document</h2>
-                <p style={{ color: '#666' }}>{loadError}</p>
+                <p className="muted">{loadError}</p>
                 <button className="btn" onClick={onBack}>Back to documents</button>
             </div>
         );
@@ -51,21 +51,30 @@ const DocumentEditor = ({ documentId, onBack }) => {
     return <Editor key={documentId} meta={meta} onBack={onBack} documentId={documentId} />;
 };
 
-const Editor = ({ meta, onBack, documentId }) => {
+const Editor = ({ meta: initialMeta, onBack, documentId }) => {
     const textareaRef = useRef(null);
     const titleInputRef = useRef(null);
     const doc = useOperationalDocument(documentId, socket, textareaRef);
     const { otherUsers } = usePresence(documentId, socket);
     const { cursors, emitCursor } = useCursors(documentId, socket, textareaRef, doc);
 
+    const [sharing, setSharing] = useState({
+        owner: initialMeta.owner,
+        members: initialMeta.members,
+        linkAccess: initialMeta.linkAccess,
+    });
+    const [role, setRole] = useState(initialMeta.role);
+    const [removedMessage, setRemovedMessage] = useState(null);
     const [markers, setMarkers] = useState([]);
     const [layoutTick, setLayoutTick] = useState(0); // re-measure markers on scroll/resize
     const [showShareModal, setShowShareModal] = useState(false);
 
+    const canEdit = role === 'owner' || role === 'editor';
+
     // ---- title: save 600ms after the user stops typing ------------------------
-    const [title, setTitle] = useState(meta.title);
+    const [title, setTitle] = useState(initialMeta.title);
     const titleTimerRef = useRef(null);
-    const latestTitleRef = useRef(meta.title);
+    const latestTitleRef = useRef(initialMeta.title);
 
     const saveTitle = (value) => {
         updateDocument(documentId, { title: value.trim() || 'Untitled document' })
@@ -73,6 +82,7 @@ const Editor = ({ meta, onBack, documentId }) => {
     };
 
     const handleTitleChange = (value) => {
+        if (!canEdit) return;
         setTitle(value);
         latestTitleRef.current = value;
         clearTimeout(titleTimerRef.current);
@@ -91,7 +101,7 @@ const Editor = ({ meta, onBack, documentId }) => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // someone else renamed the document
+    // ---- live updates from the server: title, role, access, deletion ---------
     useEffect(() => {
         const handleTitleUpdated = ({ documentId: id, title: newTitle }) => {
             if (id !== documentId) return;
@@ -100,8 +110,26 @@ const Editor = ({ meta, onBack, documentId }) => {
             setTitle(newTitle);
             latestTitleRef.current = newTitle;
         };
+        const handleRoleUpdated = ({ documentId: id, role: newRole }) => {
+            if (id === documentId) setRole(newRole);
+        };
+        const handleAccessRevoked = ({ documentId: id }) => {
+            if (id === documentId) setRemovedMessage('The owner removed your access to this document.');
+        };
+        const handleDeleted = ({ documentId: id }) => {
+            if (id === documentId) setRemovedMessage('This document was deleted by its owner.');
+        };
+
         socket.on('title-updated', handleTitleUpdated);
-        return () => socket.off('title-updated', handleTitleUpdated);
+        socket.on('role-updated', handleRoleUpdated);
+        socket.on('access-revoked', handleAccessRevoked);
+        socket.on('document-deleted', handleDeleted);
+        return () => {
+            socket.off('title-updated', handleTitleUpdated);
+            socket.off('role-updated', handleRoleUpdated);
+            socket.off('access-revoked', handleAccessRevoked);
+            socket.off('document-deleted', handleDeleted);
+        };
     }, [documentId]);
 
     // ---- remote cursor markers -------------------------------------------------
@@ -129,6 +157,16 @@ const Editor = ({ meta, onBack, documentId }) => {
         return () => clearTimeout(timeoutId);
     }, [doc.content, cursors, otherUsers, layoutTick]);
 
+    if (removedMessage) {
+        return (
+            <div className="center-message">
+                <h2>You can't open this document anymore</h2>
+                <p className="muted">{removedMessage}</p>
+                <button className="btn" onClick={onBack}>Back to documents</button>
+            </div>
+        );
+    }
+
     return (
         <div className="document-editor">
             <div className="presence-bar" style={{ display: 'flex', gap: '8px', marginBottom: '8px', alignItems: 'center' }}>
@@ -140,6 +178,7 @@ const Editor = ({ meta, onBack, documentId }) => {
                         {u.name}
                     </span>
                 ))}
+                {!canEdit && <span className="badge">View only</span>}
                 <button className="btn" onClick={() => setShowShareModal(true)} style={{ marginLeft: 'auto' }}>
                     Share
                 </button>
@@ -150,6 +189,7 @@ const Editor = ({ meta, onBack, documentId }) => {
                 type="text"
                 value={title}
                 onChange={(e) => handleTitleChange(e.target.value)}
+                readOnly={!canEdit}
                 placeholder="Untitled document"
                 className="title-input"
                 maxLength={200}
@@ -159,13 +199,13 @@ const Editor = ({ meta, onBack, documentId }) => {
                 <textarea
                     ref={textareaRef}
                     value={doc.content}
-                    readOnly={!doc.loaded}
+                    readOnly={!doc.loaded || !canEdit}
                     onChange={(e) => doc.handleContentChange(e.target.value)}
                     onKeyUp={emitCursor}
                     onClick={emitCursor}
                     onSelect={emitCursor}
                     onScroll={() => setLayoutTick((t) => t + 1)}
-                    placeholder={doc.loaded ? 'Start writing…' : 'Loading document…'}
+                    placeholder={!doc.loaded ? 'Loading document…' : canEdit ? 'Start writing…' : 'This document is empty.'}
                     className="content-textarea"
                     style={{ width: '100%', flex: 1 }}
                 />
@@ -202,15 +242,17 @@ const Editor = ({ meta, onBack, documentId }) => {
 
             <div className="editor-actions">
                 <button className="btn btn-secondary" onClick={onBack}>Back</button>
-                <span>{STATUS_TEXT[doc.status]}</span>
+                <span>{canEdit ? STATUS_TEXT[doc.status] : 'You can view this document but not edit it'}</span>
                 {doc.error && <span style={{ color: 'var(--danger)' }}>{doc.error}</span>}
             </div>
 
             {showShareModal && (
                 <ShareModal
                     documentId={documentId}
-                    isPublic={meta.isPublic}
-                    collaborators={meta.collaborators}
+                    title={title}
+                    sharing={sharing}
+                    isOwner={role === 'owner'}
+                    onChange={(updated) => setSharing(updated)}
                     onClose={() => setShowShareModal(false)}
                 />
             )}

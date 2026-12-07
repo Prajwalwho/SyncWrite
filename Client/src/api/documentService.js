@@ -21,14 +21,10 @@ export const deleteDocument = (id) =>
     method: 'DELETE',
   });
 
-export const shareDocument = (id, payload) =>
+// payload: { linkAccess } | { invite: { email, role } } |
+//          { updateMember: { userId, role } } | { removeMember: userId }
+export const updateSharing = (id, payload) =>
   request(`/documents/${id}/share`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
-  });
-
-export const removeCollaborator = (id, collaboratorId) =>
-  request(`/documents/${id}/collaborators/remove`, {
-    method: 'PATCH',
-    body: JSON.stringify({ collaboratorId }),
   });
