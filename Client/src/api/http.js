@@ -8,6 +8,9 @@ export const authHeaders = () => {
   };
 };
 
+// Wakes the server up (Render's free plan sleeps when idle). Errors are ignored.
+export const pingServer = () => fetch(`${BASE_URL}/health`).catch(() => {});
+
 // Every REST call goes through here:
 // - clear message when the server can't be reached (e.g. Render waking up)
 // - if a logged-in user's token is rejected, log them out automatically
