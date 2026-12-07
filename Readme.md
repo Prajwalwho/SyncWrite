@@ -1,29 +1,26 @@
 # SyncWrite
 
-A real-time collaborative text editor built from the ground up with a custom Operational Transform (OT) engine, live cursor presence, JWT authentication, and document sharing — inspired by tools like Google Docs.
+A real-time collaborative text editor with a **custom Operational Transformation (OT) engine written from scratch** — several people can type in the same document at once, see each other's cursors, and every copy always ends up identical, even across slow networks and dropped connections.
 
-**Live app:** https://sync-write-omega.vercel.app
-**Backend API:** https://syncwrite-1s5a.onrender.com
+**Live app:** https://sync-write-omega.vercel.app — click **“Try it now — no sign-up”**, then open the document link in a second tab.
 
-> Note: the backend runs on Render's free tier, which spins down after periods of inactivity. The first request after idle time may take 30–50 seconds to respond while the server wakes up.
+<!-- Record a short GIF of two windows typing together and save it as Client/public/demo.gif -->
+![Two windows editing the same document in real time](Client/public/demo.gif)
 
----
-
-## What it does
-
-SyncWrite lets multiple people edit the same document at the same time and see each other's changes appear instantly — including exactly where each collaborator's cursor is. It's a full-stack implementation of the core problem behind tools like Google Docs: keeping many people's edits consistent when they happen concurrently, out of order, or across dropped connections.
-
-### Core features
-
-- **Real-time collaborative editing** — edits sync across all connected clients in well under a second
-- **Operational Transform (OT) engine** — a custom-built transform algorithm (insert/delete reconciliation, tie-breaking, convergence guarantees) written and unit-tested from scratch, not a third-party library
-- **Live cursor & presence indicators** — see who else is viewing a document and exactly where their cursor is, with positions that correctly shift as concurrent edits happen around them
-- **Authentication** — JWT-based signup/login with bcrypt password hashing
-- **Document ownership & sharing** — each document has an owner; owners can add collaborators by email or toggle a public "anyone with the link can edit" mode
-- **Reconnection handling** — if a client's connection drops, it automatically rejoins on reconnect and resubmits any edits that hadn't been acknowledged yet
-- **Access control enforced at every layer** — REST API, Socket.IO handshake, and the OT sync layer all independently verify a user is allowed to view or edit a given document
+> The backend runs on Render's free tier. If it has been idle, the first request can take up to a minute while it wakes up.
 
 ---
+
+## Features
+
+- **Real-time collaborative editing** — edits appear for everyone in well under a second
+- **Custom OT engine** — transform, compose and cursor-mapping written from scratch, not a library
+- **Live cursors and presence** — see who is in the document and exactly where they are typing
+- **Offline-tolerant** — keep typing when the connection drops; changes sync on reconnect, exactly once
+- **Sharing with roles** — invite people as *Can edit* or *Can view*, or share a link (Restricted / view / edit)
+- **Live access changes** — if the owner changes your role, removes you, or deletes the document, your open editor reacts immediately
+- **One-click demo** — temporary guest accounts with a welcome document, cleaned up automatically after 24 hours
+- **Auth** — JWT + bcrypt, automatic logout when a session expires, rate-limited login
 
 ## Tech stack
 
@@ -32,136 +29,134 @@ SyncWrite lets multiple people edit the same document at the same time and see e
 | Frontend | React 19, Vite, React Router, Socket.IO client |
 | Backend | Node.js, Express, Socket.IO, Mongoose |
 | Database | MongoDB Atlas |
-| Auth | JWT, bcrypt |
 | Testing | Vitest |
-| Deployment | Vercel (frontend), Render (backend) |
+| Hosting | Vercel (frontend), Render (backend) |
 
 ---
 
-## Architecture
+## How the real-time sync works
+
+### 1. Operations describe the whole document
+An edit is a list of steps that walks over the entire text:
 
 ```
-Client/                        React frontend (Vite)
-  src/
-    api/                       REST + auth + socket client helpers
-    components/                DocumentList, DocumentEditor, ShareModal, Login
-    context/                   AuthContext — app-wide auth state
-    hooks/
-      useOperationalDocument   Client-side OT state manager
-      useCursors               Cursor broadcast + position shifting
-      usePresence              Who's currently viewing the document
-    ot/                        Client-side Operational Transform logic
-    utils/
-      caretCoordinates.js      Converts a character offset to pixel position
-                                (mirror-div technique) for rendering cursor markers
-
-server/
-  src/
-    controllers/                REST handlers (documents, sharing, auth)
-    middleware/                 JWT auth middleware
-    models/                     User, Document (with ownership, collaborators, opsLog)
-    ot/                         Server-side Operational Transform logic
-    sockets/                    Real-time document channel — join, edit, cursor, presence
-    utils/                      Document persistence helpers
+"hello world"  →  select "world", type "X"  →  [6, "X", -5]
+                                                 │   │    └ delete 5 characters
+                                                 │   └ insert "X"
+                                                 └ keep 6 characters
 ```
 
-### How the OT sync pipeline works
+Because every operation covers the full document length, the server can reject any operation that doesn't fit the current text instead of silently corrupting it.
 
-1. A client makes a local edit; it's applied optimistically and queued as a "pending" operation
-2. The operation is sent to the server along with the client's last-known revision number
-3. The server transforms the incoming operation against every operation that happened concurrently (i.e., after the client's known revision), so it lands in the correct position regardless of what anyone else did in the meantime
-4. The transformed operation is applied to the server's in-memory copy of the document, the revision number increments, and the operation is broadcast to every other connected client
-5. Each client transforms the incoming operation against its own still-pending local edits before applying it, keeping every client's view of the document consistent
-6. The server debounces writes to MongoDB (rather than persisting on every keystroke) for performance, while keeping the authoritative document state in memory between writes
+### 2. The engine: `transform`, `compose`, `transformIndex`
+- **`transform(a, b)`** — two edits made on the same version → two adjusted edits that give the same result in either order. Handles every overlap case (both deleting the same text, deleting a range someone is typing inside, both inserting at the same spot).
+- **`compose(a, b)`** — merges two edits made one after another into a single edit.
+- **`transformIndex(i, op)`** — moves a cursor position through an edit (used for remote cursors and for keeping your own caret in place when others type).
 
-Document edits, revision numbers, and an operation log are all persisted, so a fresh client joining an in-progress document receives the current state directly rather than replaying the full history.
+The same file (`ot/operations.js`) runs in the browser and on the server.
 
-### Cursor position tracking
+### 3. The client–server protocol
+- Each client keeps **at most one edit in flight** (sent, waiting for the server's acknowledgement). Anything typed meanwhile is merged with `compose` into a single buffered edit and sent after the ack.
+- The server keeps the authoritative text, a **revision number**, and a **history of recent operations** in memory. An incoming edit is transformed against every operation applied since the client's revision, then applied and broadcast.
+- When a remote edit arrives, the client transforms it against its own in-flight and buffered edits before applying it.
+- Every edit has a unique id. If a client reconnects and resends an edit the server already applied, it is **acknowledged but never applied twice**.
 
-Cursor positions are broadcast as raw character offsets. Since concurrent edits can insert or delete text before another user's cursor, every stored cursor position is shifted forward or backward in response to both incoming remote operations and the current user's own local edits — otherwise cursor markers would drift out of sync with the actual text within a few keystrokes.
+### 4. Reconnecting
+On reconnect, the client sends the last revision it saw. The server replies with **only the operations it missed**, the client applies them (transforming its unsent edits through them), and then resends anything the server never received. If the client has been away too long for the history to cover the gap, it receives a fresh copy of the document instead.
 
----
-
-## Known limitations
-
-- **Reconnection resync is a simplification.** On reconnect, a client reapplies its pending (unacknowledged) local edits directly on top of the server's latest content, rather than transforming them through the full history of operations that happened while disconnected. This is correct for short disconnects but isn't a fully rigorous OT resync — a production system would transform each pending operation through every logged operation since the client's last known revision.
-- **Render's free tier cold-starts.** The backend spins down after inactivity; the first request after idle can take up to ~50 seconds.
-- **No email verification.** Signup is immediate with no confirmation step — acceptable for a portfolio/demo project, but a real public launch would want this.
-- **JWTs are stored in `localStorage`**, not httpOnly cookies. This is simpler to implement but more vulnerable to XSS than the cookie + refresh-token pattern a production system would typically use.
-
----
-
-## Running it locally
-
-### Prerequisites
-- Node.js (v18+)
-- A MongoDB connection string (local MongoDB or a free MongoDB Atlas cluster)
-
-### 1. Clone the repository
-```bash
-git clone https://github.com/Prajwalwho/SyncWrite.git
-cd SyncWrite
-```
-
-### 2. Set up environment variables
-
-**`server/.env`**
-```env
-MONGO_URI=your_mongodb_connection_string
-JWT_SECRET=a_long_random_string
-PORT=3000
-```
-
-**`Client/.env`**
-```env
-VITE_API_URL=http://localhost:3000
-```
-
-### 3. Install dependencies
-```bash
-# Server
-cd server
-npm install
-
-# Client
-cd ../Client
-npm install
-```
-
-### 4. Run it
-In two separate terminals:
-```bash
-# Backend
-cd server
-npm run dev
-
-# Frontend
-cd Client
-npm run dev
-```
-
-Open `http://localhost:5173`, sign up for an account, and start writing. Open the same document in a second browser tab (or an incognito window, logged in as a different account) to see real-time collaboration in action.
+### 5. Saving
+The live document stays in server memory. Content, revision and history are written to MongoDB together at most every 2 seconds while people type, when the last person leaves, and when the server shuts down (Render stops instances on every deploy and when they sleep).
 
 ---
 
 ## Testing
 
-The Operational Transform logic — the part of this project where correctness actually matters most — is covered by a unit test suite, including explicit convergence tests (verifying that two clients applying the same set of concurrent edits in different orders end up with identical documents).
-
 ```bash
-cd server
-npm test
+cd Client
+npm test    # OT engine tests + full protocol simulation
+cd ../server
+npm test    # OT engine tests
+```
+
+- **Engine tests** — every overlap case, plus **fuzz tests with thousands of random concurrent edits** checking that `transform` always converges and `compose` always matches applying edits one by one.
+- **Protocol simulation** — runs the real client and server code with 3–4 simulated users, random network delays, **dropped connections and reconnects**, and checks that every client ends with exactly the server's text and no edit is applied twice.
+
+---
+
+## Project structure
+
+```
+Client/src/
+  ot/operations.js         OT engine (shared with the server)
+  ot/syncClient.js         client side of the protocol (in-flight + buffer)
+  hooks/                   useOperationalDocument, useCursors, usePresence
+  components/              Landing, Login, DocumentList, DocumentEditor, ShareModal
+  api/                     REST helpers (auto-logout on expired sessions), socket
+  utils/caretCoordinates   character offset → pixel position for cursor markers
+
+server/src/
+  ot/operations.js         OT engine
+  ot/serverDocument.js     server side of the protocol (history, catch-up, de-duplication)
+  sockets/documentSocket   join, edits, cursors, presence, live access changes
+  utils/access.js          one place that decides owner / editor / viewer
+  utils/guestCleanup.js    removes expired demo accounts
+  controllers, routes, models, middleware (auth, rate limiting)
 ```
 
 ---
 
+## Design decisions and trade-offs
+
+- **OT instead of a CRDT library (like Yjs).** Building the engine was the point of the project. OT with a central server is also simple to reason about: the server's order is the truth.
+- **One edit in flight per client.** This keeps the server's job simple (transform against history, apply) and makes the protocol easy to test. The cost is one round-trip of batching, which is invisible while typing.
+- **In-memory live documents with throttled saves.** Fast for typing, with saves bounded to a couple of seconds and a flush on shutdown.
+
+## Known limitations
+
+- **Plain text only** — no bold, headings or lists yet.
+- **Single server instance.** Live documents live in one process's memory. Running several instances would need a shared store and a Socket.IO adapter (e.g. Redis).
+- **Limited history window.** The server keeps the last 500 operations per document. A client offline for longer than that reloads the document, and any edits it hadn't sent yet are discarded (the user is told).
+- **No email verification or password reset.** Fine for a demo; a public launch would need both.
+- **JWT in `localStorage`** rather than httpOnly cookies with refresh tokens.
+- **Free-tier cold starts** on Render.
+
 ## What I'd build next
 
-- Full transform-through-history resync on reconnect, rather than the simplified version currently in place
-- Rich text formatting (bold, italic, headings) rather than plain text
-- Document version history / snapshots
-- httpOnly cookie + refresh token auth instead of a long-lived JWT in localStorage
-- Rate limiting on auth endpoints
+- Rich text (bold, italic, headings) on top of the same OT approach
+- Version history and restoring old versions
+- A live drawing layer on documents
+- httpOnly cookie sessions, email verification and password reset
+
+---
+
+## Running it locally
+
+**Requirements:** Node.js 20+, a MongoDB connection string (local or a free MongoDB Atlas cluster).
+
+```bash
+git clone https://github.com/Prajwalwho/SyncWrite.git
+cd SyncWrite
+```
+
+`server/.env`
+```env
+MONGO_URI=your_mongodb_connection_string
+JWT_SECRET=a_long_random_string
+PORT=3000
+FRONTEND_URL=http://localhost:5173
+```
+
+`Client/.env`
+```env
+VITE_API_URL=http://localhost:3000
+```
+
+```bash
+cd server && npm install && npm run dev      # terminal 1
+cd Client && npm install && npm run dev      # terminal 2
+```
+
+Open http://localhost:5173, click **Try it now**, and open the document in a second tab.
 
 ---
 

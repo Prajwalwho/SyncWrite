@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { login, signup } from '../api/authService';
+import { login, signup, demoLogin } from '../api/authService';
 import { pingServer } from '../api/http';
 import { useAuth } from '../context/AuthContext';
 import Logo from './Logo';
@@ -25,16 +25,14 @@ const Login = ({ mode = 'login', notice, from }) => {
     setError('');
   }, [mode]);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  // shared by the form and the guest button
+  const run = async (action) => {
     setError('');
     setLoading(true);
     const slowTimer = setTimeout(() => setSlow(true), 4000);
     try {
-      const data = isSignup
-        ? await signup({ email, password, name })
-        : await login({ email, password });
-      loginUser(data.user, data.token);
+      const data = await action();
+      loginUser(data.user, data.token); // the router then sends the user where they wanted to go
     } catch (err) {
       setError(err.message);
     } finally {
@@ -42,6 +40,11 @@ const Login = ({ mode = 'login', notice, from }) => {
       setSlow(false);
       setLoading(false);
     }
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    run(() => (isSignup ? signup({ email, password, name }) : login({ email, password })));
   };
 
   return (
@@ -103,6 +106,24 @@ const Login = ({ mode = 'login', notice, from }) => {
             </p>
           )}
         </form>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', margin: '20px 0', color: 'var(--ink-faint)', fontSize: '13px' }}>
+          <span style={{ flex: 1, height: '1px', background: 'var(--border)' }} />
+          or
+          <span style={{ flex: 1, height: '1px', background: 'var(--border)' }} />
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-secondary btn-block"
+          onClick={() => run(demoLogin)}
+          disabled={loading}
+        >
+          Continue as a guest
+        </button>
+        <p className="hint" style={{ textAlign: 'center' }}>
+          No sign-up needed. Guest accounts are deleted after 24 hours.
+        </p>
 
         <p className="auth-switch">
           {isSignup ? 'Already have an account?' : 'New to SyncWrite?'}{' '}

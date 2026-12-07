@@ -12,5 +12,11 @@ export const login = ({ email, password }) =>
     body: JSON.stringify({ email, password }),
   });
 
+// Temporary guest account + a ready-made welcome document
+export const demoLogin = () =>
+  request('/auth/demo', {
+    method: 'POST',
+  });
+
 // Checks that the saved login is still valid
 export const getMe = () => request('/auth/me');
