@@ -1,6 +1,12 @@
 import Document from '../models/Document.js';
-import User from '../models/User.js'; // NEW
+import User from '../models/User.js';
 import mongoose from 'mongoose';
+
+// Fields the browser never needs from the REST API (they can be large).
+const HIDDEN_FIELDS = '-history -opsLog';
+
+const isOwner = (document, user) => document.owner.equals(user._id);
+const isCollaborator = (document, user) => document.collaborators.some((c) => c.equals(user._id));
 
 export const getDocuments = async (req, res) => {
   try {
@@ -22,12 +28,12 @@ export const createDocument = async (req, res) => {
   try {
     const { title, content } = req.body;
     const newDocument = new Document({
-      title,
-      content,
+      title: (title || '').trim() || 'Untitled document',
+      content: content || '',
       owner: req.user._id,
     });
-    const savedDocument = await newDocument.save();
-    res.status(201).json(savedDocument);
+    const saved = await newDocument.save();
+    res.status(201).json({ _id: saved._id, title: saved.title, updatedAt: saved.updatedAt, owner: saved.owner });
   } catch (error) {
     res.status(400).json({ message: error.message });
   }
@@ -36,90 +42,85 @@ export const createDocument = async (req, res) => {
 export const getDocumentById = async (req, res) => {
   try {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-        return res.status(404).json({ message: 'Document not found' });
+      return res.status(404).json({ message: 'Document not found' });
     }
-    const document = await Document.findById(req.params.id);
+    const document = await Document.findById(req.params.id).select(HIDDEN_FIELDS);
     if (!document) {
       return res.status(404).json({ message: 'Document not found' });
     }
 
-    const isOwner = document.owner.equals(req.user._id);
-    const isCollaborator = document.collaborators.some(c => c.equals(req.user._id));
-    if (!isOwner && !isCollaborator && !document.isPublic) {
+    if (!isOwner(document, req.user) && !isCollaborator(document, req.user) && !document.isPublic) {
       return res.status(403).json({ message: 'You do not have access to this document' });
     }
 
-    if (document.revision === undefined || document.revision === null) {
-        document.revision = 0;
-    }
+    // send names and emails of collaborators (the share window shows them)
+    await document.populate('collaborators', 'name email');
     res.json(document);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
 
+// Renames a document. The text itself is edited live through the socket.
 export const updateDocument = async (req, res) => {
   try {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-        return res.status(404).json({ message: 'Document not found' });
+      return res.status(404).json({ message: 'Document not found' });
     }
 
-    const document = await Document.findById(req.params.id);
+    const document = await Document.findById(req.params.id).select('title owner collaborators isPublic');
     if (!document) {
       return res.status(404).json({ message: 'Document not found' });
     }
 
-    const isOwner = document.owner.equals(req.user._id);
-    const isCollaborator = document.collaborators.some(c => c.equals(req.user._id));
-    if (!isOwner && !isCollaborator) {
+    if (!isOwner(document, req.user) && !isCollaborator(document, req.user)) {
       return res.status(403).json({ message: 'You do not have permission to edit this document' });
     }
 
-    const { title } = req.body;
-    document.title = title;
-    document.updatedAt = Date.now();
-    const updatedDocument = await document.save();
-    res.json(updatedDocument);
+    const title = typeof req.body.title === 'string' ? req.body.title.trim().slice(0, 200) : '';
+    document.title = title || 'Untitled document';
+    const updated = await document.save();
+    res.json({ _id: updated._id, title: updated.title, updatedAt: updated.updatedAt });
   } catch (error) {
     res.status(400).json({ message: error.message });
   }
 };
 
 export const deleteDocument = async (req, res) => {
-    try {
-        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-            return res.status(404).json({ message: 'Document not found' });
-        }
-
-        const document = await Document.findById(req.params.id);
-        if (!document) {
-            return res.status(404).json({ message: 'Document not found' });
-        }
-
-        if (!document.owner.equals(req.user._id)) {
-            return res.status(403).json({ message: 'Only the owner can delete this document' });
-        }
-
-        await Document.findByIdAndDelete(req.params.id);
-        res.json({ message: 'Document deleted successfully' });
-    } catch (error) {
-        res.status(500).json({ message: error.message });
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ message: 'Document not found' });
     }
+
+    const document = await Document.findById(req.params.id).select('owner');
+    if (!document) {
+      return res.status(404).json({ message: 'Document not found' });
+    }
+
+    if (!isOwner(document, req.user)) {
+      return res.status(403).json({ message: 'Only the owner can delete this document' });
+    }
+
+    await Document.findByIdAndDelete(req.params.id);
+    res.json({ message: 'Document deleted successfully' });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
 };
 
-// NEW: manage sharing settings — public toggle and adding collaborators by email
+// Sharing settings: public toggle and adding collaborators by email
 export const shareDocument = async (req, res) => {
   try {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
       return res.status(404).json({ message: 'Document not found' });
     }
 
-    const document = await Document.findById(req.params.id).populate('collaborators', 'email name');
+    const document = await Document.findById(req.params.id).select('owner collaborators isPublic');
     if (!document) {
       return res.status(404).json({ message: 'Document not found' });
     }
 
-    if (!document.owner.equals(req.user._id)) {
+    if (!isOwner(document, req.user)) {
       return res.status(403).json({ message: 'Only the owner can manage sharing' });
     }
 
@@ -130,21 +131,22 @@ export const shareDocument = async (req, res) => {
     }
 
     if (collaboratorEmail) {
-      const collaborator = await User.findOne({ email: collaboratorEmail.toLowerCase() });
+      const collaborator = await User.findOne({ email: String(collaboratorEmail).toLowerCase().trim() });
       if (!collaborator) {
         return res.status(404).json({ message: 'No user found with that email' });
       }
       if (collaborator._id.equals(document.owner)) {
-        return res.status(400).json({ message: 'The owner is already the owner' });
+        return res.status(400).json({ message: 'You already own this document' });
       }
-      const alreadyCollaborator = document.collaborators.some(c => c.equals(collaborator._id));
-      if (!alreadyCollaborator) {
+      if (!document.collaborators.some((c) => c.equals(collaborator._id))) {
         document.collaborators.push(collaborator._id);
       }
     }
 
     await document.save();
-    const populated = await Document.findById(document._id).populate('collaborators', 'email name');
+    const populated = await Document.findById(document._id)
+      .select(HIDDEN_FIELDS)
+      .populate('collaborators', 'name email');
     res.json(populated);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -157,20 +159,25 @@ export const removeCollaborator = async (req, res) => {
       return res.status(404).json({ message: 'Document not found' });
     }
 
-    const document = await Document.findById(req.params.id);
+    const document = await Document.findById(req.params.id).select('owner collaborators');
     if (!document) {
       return res.status(404).json({ message: 'Document not found' });
     }
 
-    if (!document.owner.equals(req.user._id)) {
+    if (!isOwner(document, req.user)) {
       return res.status(403).json({ message: 'Only the owner can manage sharing' });
     }
 
     const { collaboratorId } = req.body;
-    document.collaborators = document.collaborators.filter(c => !c.equals(collaboratorId));
+    if (!mongoose.Types.ObjectId.isValid(collaboratorId)) {
+      return res.status(400).json({ message: 'Invalid collaborator' });
+    }
+    document.collaborators = document.collaborators.filter((c) => !c.equals(collaboratorId));
     await document.save();
 
-    const populated = await Document.findById(document._id).populate('collaborators', 'email name');
+    const populated = await Document.findById(document._id)
+      .select(HIDDEN_FIELDS)
+      .populate('collaborators', 'name email');
     res.json(populated);
   } catch (error) {
     res.status(500).json({ message: error.message });

@@ -1,29 +1,20 @@
 import Document from '../models/Document.js';
 
+// Read just what the live editor needs.
 export const loadDocument = async (documentId) => {
-    const doc = await Document.findById(documentId);
-    if (!doc) {
-        return null;
-    }
-
-    if (doc.revision === undefined || doc.revision === null) {
-        doc.revision = 0;
-    }
-
-    return {
-        doc,
-        content: doc.content,
-        revision: doc.revision,
-    };
+  const doc = await Document.findById(documentId).select('content revision history').lean();
+  if (!doc) return null;
+  return {
+    content: doc.content || '',
+    revision: Number.isInteger(doc.revision) ? doc.revision : 0,
+    history: Array.isArray(doc.history) ? doc.history : [],
+  };
 };
 
-export const appendOperation = async (documentId, operation, newRevision) => {
-    await Document.findByIdAndUpdate(documentId, {
-        $push: {
-            opsLog: operation,
-        },
-        $set: {
-            revision: newRevision,
-        },
-    });
+// Save content, revision and history together, so they always match.
+export const saveDocument = async (documentId, { content, revision, history }) => {
+  await Document.updateOne(
+    { _id: documentId },
+    { $set: { content, revision, history } }
+  );
 };

@@ -1,38 +1,17 @@
 import mongoose from 'mongoose';
 
-const OpsLogSchema = new mongoose.Schema({
-  type: {
-    type: String,
-    enum: ['insert', 'delete'],
-    required: true,
+// One applied operation, kept so clients that reconnect can catch up.
+// `op` is an array like [5, 'abc', -3] (see ot/operations.js).
+const HistoryEntrySchema = new mongoose.Schema(
+  {
+    revision: { type: Number, required: true },
+    op: { type: mongoose.Schema.Types.Mixed, required: true },
+    opId: { type: String, required: true },
+    clientId: { type: String },
+    createdAt: { type: Date, default: Date.now },
   },
-  pos: {
-    type: Number,
-    required: true,
-  },
-  text: {
-    type: String,
-  },
-  length: {
-    type: Number,
-  },
-  clientId: {
-    type: String,
-    required: true,
-  },
-  baseRevision: {
-    type: Number,
-    required: true,
-  },
-  appliedRevision: {
-    type: Number,
-    required: true,
-  },
-  createdAt: {
-    type: Date,
-    default: Date.now,
-  },
-});
+  { _id: false }
+);
 
 const DocumentSchema = new mongoose.Schema(
   {
@@ -46,33 +25,30 @@ const DocumentSchema = new mongoose.Schema(
       default: '',
     },
     revision: {
-        type: Number,
-        default: 0,
+      type: Number,
+      default: 0,
     },
-    opsLog: [OpsLogSchema],
-    owner: {                                    
+    // last few hundred operations (trimmed in ot/serverDocument.js)
+    history: {
+      type: [HistoryEntrySchema],
+      default: [],
+    },
+    owner: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       required: true,
     },
-    collaborators: [{                            
+    collaborators: [{
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
     }],
-    isPublic: {                                   
+    isPublic: {
       type: Boolean,
       default: false,
     },
   },
   { timestamps: true }
 );
-
-DocumentSchema.pre('save', function (next) {
-    if (this.opsLog.length > 200) {
-        this.opsLog = this.opsLog.slice(this.opsLog.length - 200);
-    }
-    next();
-});
 
 const Document = mongoose.model('Document', DocumentSchema);
 

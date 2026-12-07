@@ -7,29 +7,33 @@ import useCursors from '../hooks/useCursors';
 import { getCaretCoordinates } from '../utils/caretCoordinates';
 import ShareModal from './ShareModal';
 
+const STATUS_TEXT = {
+    loading: 'Connecting…',
+    saving: 'Saving…',
+    saved: 'All changes saved',
+    offline: 'Offline — your changes will sync when you reconnect',
+};
+
 const DocumentEditor = ({ documentId, onBack }) => {
-    const [initialData, setInitialData] = useState(null);
+    const [meta, setMeta] = useState(null);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState(null);
 
     useEffect(() => {
-        if (documentId) {
-            socket.connect();
-            getDocument(documentId)
-                .then(doc => {
-                    setInitialData(doc);
-                    setLoading(false);
-                })
-                .catch(err => {
-                    setLoadError(err.message);
-                    setLoading(false);
-                });
+        if (!documentId) return undefined;
+        setLoading(true);
+        setLoadError(null);
+        socket.connect();
 
-            return () => {
-                socket.emit('leave-document', { documentId });
-                socket.disconnect();
-            };
-        }
+        getDocument(documentId)
+            .then((doc) => setMeta(doc))
+            .catch((err) => setLoadError(err.message))
+            .finally(() => setLoading(false));
+
+        return () => {
+            socket.emit('leave-document', { documentId });
+            socket.disconnect();
+        };
     }, [documentId]);
 
     if (loading) return <div>Loading...</div>;
@@ -44,51 +48,80 @@ const DocumentEditor = ({ documentId, onBack }) => {
         );
     }
 
-    return <Editor initialData={initialData} onBack={onBack} documentId={documentId} />;
+    return <Editor key={documentId} meta={meta} onBack={onBack} documentId={documentId} />;
 };
 
-const Editor = ({ initialData, onBack, documentId }) => {
-    // CHANGED: usePresence and useCursors now come BEFORE useOperationalDocument,
-    // since useOperationalDocument needs shiftCursorsForLocalOp as an argument
-    const { otherUsers } = usePresence(documentId, socket);
+const Editor = ({ meta, onBack, documentId }) => {
     const textareaRef = useRef(null);
-    const { cursors, emitCursor, shiftCursorsForLocalOp } = useCursors(documentId, socket, textareaRef);
-
-    const { content, title, handleContentChange, connected, error } = useOperationalDocument(
-        documentId, initialData.title, initialData.content, initialData.revision, socket, shiftCursorsForLocalOp
-    );
+    const doc = useOperationalDocument(documentId, socket, textareaRef);
+    const { otherUsers } = usePresence(documentId, socket);
+    const { cursors, emitCursor } = useCursors(documentId, socket, textareaRef, doc);
 
     const [markers, setMarkers] = useState([]);
+    const [layoutTick, setLayoutTick] = useState(0); // re-measure markers on scroll/resize
     const [showShareModal, setShowShareModal] = useState(false);
 
-        useEffect(() => {
+    // ---- title: save 600ms after the user stops typing ------------------------
+    const [title, setTitle] = useState(meta.title);
+    const titleTimerRef = useRef(null);
+    const latestTitleRef = useRef(meta.title);
+
+    const saveTitle = (value) => {
+        updateDocument(documentId, { title: value.trim() || 'Untitled document' })
+            .catch((err) => console.error('Title save failed:', err.message));
+    };
+
+    const handleTitleChange = (value) => {
+        setTitle(value);
+        latestTitleRef.current = value;
+        clearTimeout(titleTimerRef.current);
+        titleTimerRef.current = setTimeout(() => {
+            titleTimerRef.current = null;
+            saveTitle(value);
+        }, 600);
+    };
+
+    useEffect(() => () => {
+        // leaving the page with an unsaved title: save it now
+        if (titleTimerRef.current) {
+            clearTimeout(titleTimerRef.current);
+            saveTitle(latestTitleRef.current);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    // ---- remote cursor markers -------------------------------------------------
+    useEffect(() => {
+        const onResize = () => setLayoutTick((t) => t + 1);
+        window.addEventListener('resize', onResize);
+        return () => window.removeEventListener('resize', onResize);
+    }, []);
+
+    useEffect(() => {
         const textarea = textareaRef.current;
-        if (!textarea) return;
+        if (!textarea) return undefined;
 
         const timeoutId = setTimeout(() => {
             const next = otherUsers
-                .filter(u => cursors[u.socketId] !== undefined)
-                .map(u => {
+                .filter((u) => cursors[u.socketId] !== undefined)
+                .map((u) => {
                     const { top, left } = getCaretCoordinates(textarea, cursors[u.socketId]);
                     return { ...u, top, left };
-                });
+                })
+                .filter((m) => m.top >= 0 && m.top <= textarea.clientHeight);
             setMarkers(next);
-        }, 30); // small delay smooths out rapid back-to-back updates
+        }, 30);
 
         return () => clearTimeout(timeoutId);
-    }, [content, cursors, otherUsers]);
-
-    const handleTitleChange = (newTitle) => {
-        updateDocument(documentId, { title: newTitle });
-    };
+    }, [doc.content, cursors, otherUsers, layoutTick]);
 
     return (
         <div className="document-editor">
             <div className="presence-bar" style={{ display: 'flex', gap: '8px', marginBottom: '8px', alignItems: 'center' }}>
-                {otherUsers.map(u => (
+                {otherUsers.map((u) => (
                     <span key={u.socketId} style={{
                         backgroundColor: u.color, color: '#fff', padding: '2px 8px',
-                        borderRadius: '12px', fontSize: '12px'
+                        borderRadius: '12px', fontSize: '12px',
                     }}>
                         {u.name}
                     </span>
@@ -100,26 +133,29 @@ const Editor = ({ initialData, onBack, documentId }) => {
 
             <input
                 type="text"
-                defaultValue={title}
+                value={title}
                 onChange={(e) => handleTitleChange(e.target.value)}
-                placeholder="Document Title"
+                placeholder="Untitled document"
                 className="title-input"
+                maxLength={200}
             />
 
             <div style={{ position: 'relative', flex: 1, display: 'flex' }}>
                 <textarea
                     ref={textareaRef}
-                    value={content}
-                    onChange={(e) => handleContentChange(e.target.value)}
+                    value={doc.content}
+                    readOnly={!doc.loaded}
+                    onChange={(e) => doc.handleContentChange(e.target.value)}
                     onKeyUp={emitCursor}
                     onClick={emitCursor}
                     onSelect={emitCursor}
-                    placeholder="Document Content"
+                    onScroll={() => setLayoutTick((t) => t + 1)}
+                    placeholder={doc.loaded ? 'Start writing…' : 'Loading document…'}
                     className="content-textarea"
                     style={{ width: '100%', flex: 1 }}
                 />
                 <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, pointerEvents: 'none', overflow: 'hidden' }}>
-                    {markers.map(m => (
+                    {markers.map((m) => (
                         <div
                             key={m.socketId}
                             style={{
@@ -140,7 +176,7 @@ const Editor = ({ initialData, onBack, documentId }) => {
                                 fontSize: '10px',
                                 padding: '1px 4px',
                                 borderRadius: '4px',
-                                whiteSpace: 'nowrap'
+                                whiteSpace: 'nowrap',
                             }}>
                                 {m.name}
                             </span>
@@ -151,15 +187,15 @@ const Editor = ({ initialData, onBack, documentId }) => {
 
             <div className="editor-actions">
                 <button className="btn btn-secondary" onClick={onBack}>Back</button>
-                <span>{connected ? 'Connected' : 'Auto-Save On'}</span>
-                {error && <span style={{ color: 'red' }}>{error}</span>}
+                <span>{STATUS_TEXT[doc.status]}</span>
+                {doc.error && <span style={{ color: 'var(--danger)' }}>{doc.error}</span>}
             </div>
 
             {showShareModal && (
                 <ShareModal
                     documentId={documentId}
-                    isPublic={initialData.isPublic}
-                    collaborators={initialData.collaborators}
+                    isPublic={meta.isPublic}
+                    collaborators={meta.collaborators}
                     onClose={() => setShowShareModal(false)}
                 />
             )}

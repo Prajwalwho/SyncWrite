@@ -1,68 +1,68 @@
 import { useState, useEffect, useCallback } from 'react';
+import { transformIndex } from '../ot/operations';
 
-// Shifts a stored cursor position to account for an edit applied elsewhere in the document
-const shiftPosition = (pos, op) => {
-    if (op.type === 'insert') {
-        return pos >= op.pos ? pos + op.text.length : pos;
-    }
-    if (op.type === 'delete') {
-        if (pos >= op.pos + op.length) return pos - op.length;
-        if (pos > op.pos) return op.pos;
-        return pos;
-    }
-    return pos;
-};
-
-const useCursors = (documentId, socket, textareaRef) => {
+// Other people's cursor positions, as character indexes in OUR current text.
+const useCursors = (documentId, socket, textareaRef, { subscribe, clientRef, status }) => {
     const [cursors, setCursors] = useState({});
 
-    useEffect(() => {
-        if (!socket) return;
+    // Every edit (ours or theirs) moves the stored cursors with the text.
+    useEffect(() => subscribe((op, source) => {
+        if (source === 'reset') {
+            setCursors({});
+            return;
+        }
+        setCursors((prev) => {
+            const next = {};
+            for (const [id, index] of Object.entries(prev)) next[id] = transformIndex(index, op);
+            return next;
+        });
+    }), [subscribe]);
 
-        const handleCursorUpdate = ({ socketId, pos }) => {
-            setCursors(prev => ({ ...prev, [socketId]: pos }));
+    useEffect(() => {
+        // The server sends positions in server text; ours may also contain
+        // edits that are still on their way, so convert first.
+        const handleCursorUpdate = ({ socketId, index }) => {
+            const local = clientRef.current.localIndexFromServer(index);
+            setCursors((prev) => ({ ...prev, [socketId]: local }));
         };
 
-        // NEW: whenever someone else's edit arrives, shift every stored cursor
-        // position so markers stay anchored to the correct character
-        const handleDocumentOperation = ({ op }) => {
-            setCursors(prev => {
-                const updated = {};
-                for (const [id, pos] of Object.entries(prev)) {
-                    updated[id] = shiftPosition(pos, op);
-                }
-                return updated;
+        // Forget cursors of people who left.
+        const handlePresence = (list) => {
+            const present = new Set(list.map((u) => u.socketId));
+            setCursors((prev) => {
+                const next = {};
+                for (const [id, index] of Object.entries(prev)) if (present.has(id)) next[id] = index;
+                return next;
             });
         };
 
         socket.on('cursor-update', handleCursorUpdate);
-        socket.on('document-operation', handleDocumentOperation);
-
+        socket.on('presence-update', handlePresence);
         return () => {
             socket.off('cursor-update', handleCursorUpdate);
-            socket.off('document-operation', handleDocumentOperation);
+            socket.off('presence-update', handlePresence);
         };
-    }, [socket]);
+    }, [socket, clientRef]);
 
+    // Share our cursor. Only when all our edits are saved, so the position
+    // matches the server's text exactly.
     const emitCursor = useCallback(() => {
         const textarea = textareaRef.current;
-        if (!textarea || !socket) return;
-        socket.emit('cursor-update', { documentId, pos: textarea.selectionStart });
-    }, [documentId, socket, textareaRef]);
-
-    // NEW: called when WE submit a local edit — our own op never broadcasts back to us,
-    // so we have to shift stored cursors ourselves the moment we type
-    const shiftCursorsForLocalOp = useCallback((op) => {
-        setCursors(prev => {
-            const updated = {};
-            for (const [id, pos] of Object.entries(prev)) {
-                updated[id] = shiftPosition(pos, op);
-            }
-            return updated;
+        const client = clientRef.current;
+        if (!textarea || !socket.connected || !client.ready || client.hasPending()) return;
+        socket.emit('cursor-update', {
+            documentId,
+            index: textarea.selectionStart,
+            revision: client.revision,
         });
-    }, []);
+    }, [documentId, socket, textareaRef, clientRef]);
 
-    return { cursors, emitCursor, shiftCursorsForLocalOp };
+    // After our typing is saved, tell others where our cursor ended up.
+    useEffect(() => {
+        if (status === 'saved') emitCursor();
+    }, [status, emitCursor]);
+
+    return { cursors, emitCursor };
 };
 
 export default useCursors;
