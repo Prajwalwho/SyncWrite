@@ -3,7 +3,6 @@ import { Server } from 'socket.io';
 import app from './app.js';
 import connectToDatabase from './config/db.js';
 import registerDocumentSocket from './sockets/documentSocket.js';
-import { startGuestCleanup } from './utils/guestCleanup.js';
 
 const PORT = process.env.PORT || 3000;
 
@@ -14,7 +13,6 @@ process.on('unhandledRejection', (reason) => {
 
 const startServer = async () => {
   await connectToDatabase();
-  startGuestCleanup();
 
   const server = http.createServer(app);
   const io = new Server(server, {

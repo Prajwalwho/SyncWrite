@@ -19,7 +19,7 @@ app.get('/health', (req, res) => {
   res.status(200).send('ok');
 });
 
-// Max 20 login/signup/demo attempts per 15 minutes per IP
+// Max 20 login/signup attempts per 15 minutes per IP (stops password guessing)
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 20,
@@ -35,7 +35,6 @@ const apiLimiter = rateLimit({
 
 app.use('/auth/login', authLimiter);
 app.use('/auth/signup', authLimiter);
-app.use('/auth/demo', authLimiter);
 app.use('/auth', authRoutes);
 app.use('/documents', apiLimiter, documentRoutes);
 

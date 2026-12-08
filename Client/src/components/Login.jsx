@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { login, signup, demoLogin } from '../api/authService';
+import { login, signup } from '../api/authService';
 import { pingServer } from '../api/http';
 import { useAuth } from '../context/AuthContext';
 import Logo from './Logo';
+
+const GMAIL_PATTERN = /^[a-z0-9.+]+@gmail\.com$/;
 
 // One page for both log in (/login) and sign up (/signup)
 const Login = ({ mode = 'login', notice, from }) => {
@@ -25,14 +27,23 @@ const Login = ({ mode = 'login', notice, from }) => {
     setError('');
   }, [mode]);
 
-  // shared by the form and the guest button
-  const run = async (action) => {
+  const handleSubmit = async (e) => {
+    e.preventDefault();
     setError('');
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (isSignup && !GMAIL_PATTERN.test(cleanEmail)) {
+      setError('Please sign up with a Gmail address (ending in @gmail.com).');
+      return;
+    }
+
     setLoading(true);
     const slowTimer = setTimeout(() => setSlow(true), 4000);
     try {
-      const data = await action();
-      loginUser(data.user, data.token); // the router then sends the user where they wanted to go
+      const data = isSignup
+        ? await signup({ email: cleanEmail, password, name })
+        : await login({ email: cleanEmail, password });
+      loginUser(data.user, data.token);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -40,11 +51,6 @@ const Login = ({ mode = 'login', notice, from }) => {
       setSlow(false);
       setLoading(false);
     }
-  };
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    run(() => (isSignup ? signup({ email, password, name }) : login({ email, password })));
   };
 
   return (
@@ -72,14 +78,16 @@ const Login = ({ mode = 'login', notice, from }) => {
             </label>
           )}
           <label className="field">
-            <span>Email</span>
+            <span>{isSignup ? 'Gmail address' : 'Email'}</span>
             <input
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              placeholder={isSignup ? 'you@gmail.com' : ''}
               autoComplete="email"
               required
             />
+            {isSignup && <small className="field-hint">Only Gmail addresses (@gmail.com) are accepted</small>}
           </label>
           <label className="field">
             <span>Password</span>
@@ -106,24 +114,6 @@ const Login = ({ mode = 'login', notice, from }) => {
             </p>
           )}
         </form>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', margin: '20px 0', color: 'var(--ink-faint)', fontSize: '13px' }}>
-          <span style={{ flex: 1, height: '1px', background: 'var(--border)' }} />
-          or
-          <span style={{ flex: 1, height: '1px', background: 'var(--border)' }} />
-        </div>
-
-        <button
-          type="button"
-          className="btn btn-secondary btn-block"
-          onClick={() => run(demoLogin)}
-          disabled={loading}
-        >
-          Continue as a guest
-        </button>
-        <p className="hint" style={{ textAlign: 'center' }}>
-          No sign-up needed. Guest accounts are deleted after 24 hours.
-        </p>
 
         <p className="auth-switch">
           {isSignup ? 'Already have an account?' : 'New to SyncWrite?'}{' '}

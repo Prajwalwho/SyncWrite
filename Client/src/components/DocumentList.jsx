@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { getDocuments, createDocument, deleteDocument } from '../api/documentService';
 import { useAuth } from '../context/AuthContext';
 import { timeAgo } from '../utils/time';
@@ -62,8 +61,7 @@ const DocumentList = ({ onSelectDocument }) => {
   const [error, setError] = useState(null);
   const [creating, setCreating] = useState(false);
   const [query, setQuery] = useState('');
-  const { user, logoutUser } = useAuth();
-  const navigate = useNavigate();
+  const { user } = useAuth();
 
   const load = useCallback(() => {
     setLoading(true);
@@ -102,33 +100,18 @@ const DocumentList = ({ onSelectDocument }) => {
     }
   };
 
-  const handleCreateRealAccount = () => {
-    if (!window.confirm('Your guest account and its documents will be deleted within 24 hours. Continue to sign up?')) return;
-    logoutUser();
-    navigate('/signup');
-  };
-
   const search = query.trim().toLowerCase();
   const visible = search
     ? documents.filter((d) => d.title.toLowerCase().includes(search))
     : documents;
   const mine = visible.filter((d) => d.role === 'owner');
   const shared = visible.filter((d) => d.role !== 'owner');
-  const firstName = user?.isGuest ? '' : (user?.name || '').split(' ')[0];
+  const firstName = (user?.name || '').split(' ')[0];
 
   return (
     <div className="page">
       <AppHeader />
       <main className="dashboard">
-        {user?.isGuest && (
-          <div className="banner banner-info" style={{ marginTop: 0, marginBottom: '24px' }}>
-            <span>You’re using a guest account. It and its documents are deleted after 24 hours.</span>
-            <button type="button" className="link-btn" onClick={handleCreateRealAccount}>
-              Create a real account
-            </button>
-          </div>
-        )}
-
         <div className="dashboard-top">
           <div>
             <h1>Your documents</h1>

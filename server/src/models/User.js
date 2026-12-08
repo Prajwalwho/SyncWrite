@@ -19,14 +19,6 @@ const UserSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
-    // temporary demo accounts (see utils/guestCleanup.js)
-    isGuest: {
-      type: Boolean,
-      default: false,
-    },
-    expiresAt: {
-      type: Date,
-    },
   },
   { timestamps: true }
 );
