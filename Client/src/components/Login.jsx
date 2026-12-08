@@ -14,6 +14,7 @@ const Login = ({ mode = 'login', notice, from }) => {
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [error, setError] = useState('');
+  const [emailError, setEmailError] = useState('');
   const [loading, setLoading] = useState(false);
   const [slow, setSlow] = useState(false);
   const { loginUser } = useAuth();
@@ -25,7 +26,13 @@ const Login = ({ mode = 'login', notice, from }) => {
 
   useEffect(() => {
     setError('');
+    setEmailError('');
   }, [mode]);
+
+  const handleEmailChange = (value) => {
+    setEmail(value);
+    if (emailError) setEmailError(''); // hide the red message once they edit the email
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -33,7 +40,7 @@ const Login = ({ mode = 'login', notice, from }) => {
 
     const cleanEmail = email.trim().toLowerCase();
     if (isSignup && !GMAIL_PATTERN.test(cleanEmail)) {
-      setError('Please sign up with a Gmail address (ending in @gmail.com).');
+      setEmailError('Only Gmail addresses (@gmail.com) are accepted.');
       return;
     }
 
@@ -58,13 +65,11 @@ const Login = ({ mode = 'login', notice, from }) => {
       <div className="auth-card">
         <Logo />
         <h1>{isSignup ? 'Create your account' : 'Welcome back'}</h1>
-        <p className="muted">
-          {isSignup ? 'It’s free and takes a few seconds.' : 'Log in to see your documents.'}
-        </p>
+        {!isSignup && <p className="muted">Log in to see your documents.</p>}
 
         {notice && <div className="banner banner-info">{notice}</div>}
 
-        <form className="auth-form" onSubmit={handleSubmit}>
+        <form className="auth-form" onSubmit={handleSubmit} noValidate={false}>
           {isSignup && (
             <label className="field">
               <span>Name</span>
@@ -78,16 +83,21 @@ const Login = ({ mode = 'login', notice, from }) => {
             </label>
           )}
           <label className="field">
-            <span>{isSignup ? 'Gmail address' : 'Email'}</span>
+            <span>Email</span>
             <input
               type="email"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder={isSignup ? 'you@gmail.com' : ''}
+              onChange={(e) => handleEmailChange(e.target.value)}
               autoComplete="email"
+              aria-invalid={emailError ? 'true' : 'false'}
+              style={emailError ? { borderColor: 'var(--danger)' } : undefined}
               required
             />
-            {isSignup && <small className="field-hint">Only Gmail addresses (@gmail.com) are accepted</small>}
+            {emailError && (
+              <small className="field-hint" style={{ color: 'var(--danger)' }}>
+                {emailError}
+              </small>
+            )}
           </label>
           <label className="field">
             <span>Password</span>
