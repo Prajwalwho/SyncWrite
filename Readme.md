@@ -5,76 +5,142 @@ Several people can type in the same document at once, see each other's cursors, 
 
 🔗 **Live app:** https://sync-write-omega.vercel.app — sign up, create a document, and open it in a second window (or share it) to see live editing.
 
-> Backend is on Render's free tier — the first request after idle time can take up to a minute.
+> The backend runs on Render's free tier — the first request after idle time can take up to a minute while the server wakes up.
 
 <!-- Record a ~10 second GIF of two windows typing together and save it as Client/public/demo.gif -->
 ![Two windows editing the same document in real time](Client/public/demo.gif)
+
+---
 
 ## Highlights
 
 | | |
 |---|---|
 | **12,000** randomized concurrent-edit tests | zero divergence |
-| **300+** simulated multi-user sessions | with dropped connections and reconnects — no edit lost or applied twice |
+| **300+** simulated multi-user sessions | with random delays, dropped connections and reconnects — no edit lost or applied twice |
 | **3 roles** (owner, editor, viewer) + link sharing | enforced on every REST request and every WebSocket edit |
-| **≤ 2 seconds** of unsaved work at risk | throttled saves + saving everything on shutdown |
+| **≤ 2 seconds** of unsaved work at risk | throttled saves + saving everything on server shutdown |
+| **OT engine written from scratch** | the same file runs in the browser and on the server |
+
+---
 
 ## Features
 
-- **Live editing** with cursors and presence
-- **Custom OT engine** — `transform`, `compose` and cursor mapping, shared by browser and server
-- **Works through bad connections** — keep typing offline; changes sync on reconnect, exactly once
-- **Sharing** — invite by email as *Can edit* / *Can view*, or share a link; permission changes apply live
-- **Auto-save** with *Saving… / Saved / Offline* status
-- **Auth** — JWT + bcrypt, Gmail-only signup, rate-limited login
+**Collaboration**
+- **Real-time editing** — everyone's changes appear in well under a second
+- **Live cursors and presence** — coloured cursor markers with names, and avatars of who is in the document
+- **Works through bad connections** — keep typing while offline; changes sync on reconnect, exactly once
+- **Live title** — renaming a document updates it for everyone
 
-**Tech:** React 19, Vite, Node.js, Express, Socket.IO, MongoDB Atlas, JWT, Vitest · hosted on Vercel + Render
+**Sharing**
+- **Invite by email** as *Can edit* or *Can view*
+- **Link sharing** — *Restricted*, *Anyone with the link can view*, or *can edit*
+- **Live permission changes** — if the owner changes your role, removes you, or deletes the document, your open editor reacts instantly
 
-## Architecture
+**Reliability and UX**
+- **Auto-save** with a clear *Saving… / Saved / Offline* status, plus a warning before closing a tab with unsaved changes
+- **Dashboard** with *My documents* and *Shared with me*, search, and delete confirmation
+- **Clean, responsive design** — landing page, login, dashboard and a distraction-free editor that works on phones
+
+**Security**
+- JWT authentication with bcrypt password hashing, Gmail-only signup
+- Rate-limited login, automatic logout when a session expires
+- Access checks on every REST request, the socket handshake, and every single edit
+
+---
+
+## Tech stack
+
+| Layer | Technology | Why |
+|---|---|---|
+| Frontend | **React 19**, **Vite**, React Router | Component-based UI; custom hooks keep all real-time logic out of the components |
+| Real-time | **Socket.IO** (WebSockets) | Persistent two-way connection with auto-reconnect, heartbeats and rooms |
+| Backend | **Node.js**, **Express** | Same language as the frontend, so the OT engine is literally one shared file |
+| Database | **MongoDB Atlas**, Mongoose | A document and its sharing settings fit naturally into one record |
+| Auth | **JWT**, **bcrypt** | Stateless tokens that work for both REST and the socket handshake |
+| Testing | **Vitest** | Unit, fuzz and full protocol-simulation tests |
+| Hosting | **Vercel** (frontend), **Render** (backend) | Free tiers, auto-deploy on every push |
+
+---
+
+## System architecture
 
 ```mermaid
 flowchart LR
-    subgraph Browser["Browser — React (Vercel)"]
-        UI["Editor UI"] --> SC["SyncClient<br/>in-flight + buffered edits"]
-        SC --> OTC["OT engine"]
+    subgraph Browser["Browser — React app (Vercel)"]
+        UI["UI<br/>Landing · Dashboard · Editor · Share window"]
+        Hooks["Hooks<br/>document sync · cursors · presence"]
+        SC["SyncClient<br/>in-flight + buffered edits"]
+        OTC["OT engine"]
+        UI --> Hooks --> SC --> OTC
     end
 
-    subgraph Server["Node.js (Render)"]
-        REST["REST API<br/>auth · documents · sharing"]
-        WS["Socket.IO<br/>edits · cursors · presence"]
+    subgraph Server["Node.js server (Render)"]
+        REST["Express REST API<br/>auth · documents · sharing · rate limits"]
+        WS["Socket.IO gateway<br/>edits · cursors · presence"]
+        ACL["Access control<br/>owner · editor · viewer"]
         LDM["Live documents in memory<br/>text · revision · last 500 edits"]
         OTS["OT engine"]
         WS --> LDM --> OTS
+        REST --> ACL
+        WS --> ACL
+        REST -- "live title / role / delete events" --> WS
     end
 
-    DB[("MongoDB Atlas")]
+    DB[("MongoDB Atlas<br/>users · documents")]
 
-    UI -- HTTPS --> REST
-    SC <-- WebSocket --> WS
+    Hooks -- "HTTPS (JSON)" --> REST
+    SC <-- "WebSocket" --> WS
     REST --> DB
-    LDM -- "saves ≤ every 2 s" --> DB
+    LDM -- "saves ≤ every 2 s<br/>+ on shutdown" --> DB
 ```
 
-**REST** handles accounts, the document list and sharing. **WebSocket** handles live edits, cursors and who is online.
+| Channel | Used for |
+|---|---|
+| **REST (HTTPS)** | Signup and login, listing / creating / renaming / deleting documents, sharing settings |
+| **WebSocket (Socket.IO)** | Opening a document, sending and receiving edits, cursors, presence, live permission changes |
 
-## How the sync works
+While anyone has a document open, the server keeps it **in memory** (text, revision number, last 500 edits) and processes its edits one at a time, so typing never waits for the database.
 
-**An edit describes the whole document** as steps: keep `n` characters, insert text, delete `n` characters.
+---
+
+## How the real-time sync works
+
+### An edit describes the whole document
+
+Every edit is a list of steps that walks over the full text:
+
+| Step | Meaning |
+|---|---|
+| `5` | keep the next 5 characters |
+| `"abc"` | insert this text |
+| `-3` | delete the next 3 characters |
 
 ```
 "hello world"  →  select "world", type "X"  →  [6, "X", -5]   (keep 6, insert "X", delete 5)
 ```
 
-Because every edit covers the full length, the server rejects any edit that doesn't fit the current text instead of corrupting it.
+Because every edit covers the full length of the document, the server **rejects any edit that doesn't match the current text** instead of silently corrupting it.
 
-**The protocol:**
-1. Each client has **one edit in flight** at a time; anything typed meanwhile is merged into one buffered edit.
-2. The server **transforms** an incoming edit against every edit applied since the client's last known revision, applies it, then acknowledges and broadcasts it.
-3. Clients transform incoming edits against their own unsent edits before applying them.
-4. Every edit has a **unique id**, so a resent edit after a reconnect is never applied twice.
-5. On reconnect, the client receives **only the edits it missed** and then sends whatever the server never got.
+### The OT engine
 
-**Example — two people typing at the same moment:**
+| Function | What it does |
+|---|---|
+| `transform(a, b)` | Two edits made on the same version → adjusted so applying them in either order gives the same text |
+| `compose(a, b)` | Merges two edits made one after another into a single edit |
+| `transformIndex(i, op)` | Moves a cursor position through an edit |
+| `fromDiff(old, new)` | Turns a textarea change (typing, paste, replacing a selection) into an edit |
+| `apply(text, op)` | Applies an edit, refusing it if it doesn't fit |
+
+### The protocol
+
+1. Each client keeps **one edit in flight** at a time; anything typed meanwhile is merged into a single buffered edit.
+2. The server **transforms** an incoming edit against every edit applied since the client's last known revision, applies it, then acknowledges it and broadcasts it to everyone else.
+3. Clients transform incoming edits against their own unconfirmed edits before applying them, and keep their own caret on the same character.
+4. Every edit has a **unique id** — if it is ever sent twice, it is acknowledged but never applied twice.
+5. On **reconnect**, the client sends its last revision and receives **only the edits it missed**, then re-sends anything the server never got.
+
+### Example — two people typing at the same moment
 
 ```mermaid
 sequenceDiagram
@@ -91,15 +157,48 @@ sequenceDiagram
     Note over A,B: Everyone has "Hi hello!" (revision 7)
 ```
 
-## Access control
+### Saving
 
-| Role | Read | Edit | Manage sharing / delete |
-|---|:---:|:---:|:---:|
-| Owner | ✅ | ✅ | ✅ |
-| Editor | ✅ | ✅ | — |
-| Viewer | ✅ | — | — |
+Edits are applied in memory immediately. Text, revision and history are written to MongoDB **together** — at most every 2 seconds while people type, when the last person leaves, and before the server shuts down (Render stops it on every deploy and when it sleeps).
 
-Link access can be *Restricted*, *view* or *edit* (login required). Roles are checked on every REST request, on the socket handshake and on **every edit** — viewers' edits are rejected by the server, not just hidden in the UI.
+---
+
+## Sharing and access control
+
+| Role | Read | Edit text and title | Manage sharing | Delete |
+|---|:---:|:---:|:---:|:---:|
+| **Owner** | ✅ | ✅ | ✅ | ✅ |
+| **Editor** | ✅ | ✅ | — | — |
+| **Viewer** | ✅ | — | — | — |
+
+Link access can be *Restricted*, *view* or *edit* (login required). A person gets the highest role that applies. Roles are checked on every REST request, on the socket handshake, and on **every edit** — viewers' edits are rejected by the server, not just hidden in the UI. When the owner changes sharing, everyone with the document open is updated instantly.
+
+---
+
+## Data model
+
+| Collection | Main fields |
+|---|---|
+| **users** | `name`, `email` (unique), `password` (bcrypt hash, never returned by the API) |
+| **documents** | `title`, `content`, `revision`, `history` (last 500 edits), `owner`, `members` (user + role), `linkAccess` |
+
+---
+
+## API
+
+**REST**
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `POST` | `/auth/signup` · `/auth/login` | Create an account (Gmail only) · log in |
+| `GET` | `/auth/me` | Check the current session |
+| `GET` · `POST` | `/documents` | My documents and documents shared with me · create a document |
+| `GET` · `PUT` · `DELETE` | `/documents/:id` | Open details and my role · rename · delete (owner) |
+| `PATCH` | `/documents/:id/share` | Invite, change a role, remove someone, or change link access (owner) |
+
+**Socket.IO events:** `join-document`, `document-state`, `document-catchup`, `submit-operation`, `operation-ack`, `document-operation`, `cursor-update`, `presence-update`, `title-updated`, `role-updated`, `access-revoked`, `document-deleted`.
+
+---
 
 ## Testing
 
@@ -110,39 +209,48 @@ cd server && npm test    # OT engine (17 tests)
 
 | Test | Scale |
 |---|---|
+| Every tricky overlap case (same character deleted twice, overlapping deletes, typing inside a deleted range, same-position inserts) | targeted tests |
 | `transform` fuzz — random concurrent edits applied in both orders | 5,000 cases |
 | `compose` fuzz — merged edit vs. applying one by one | 5,000 cases |
 | Client with unsent edits vs. server with others' edits | 2,000 cases |
 | Real client + server code, 3 users, random network delays | 150 sessions |
-| Same with 4 users, **dropped connections and reconnects** | 151 sessions |
+| Same with 4 users, **dropped connections, lost messages and reconnects** | 151 sessions |
 
-Every test checks that all copies end identical. All randomized tests use a fixed seed, so failures are reproducible.
+Every test checks that all copies end identical and no edit is applied twice. Randomized tests use fixed seeds, so any failure is reproducible.
 
-## Project structure
+---
 
-```
-Client/src/
-  ot/operations.js        OT engine (same file as on the server)
-  ot/syncClient.js        client side of the protocol
-  hooks/                  document sync, cursors, presence
-  components/             Landing, Login, DocumentList, DocumentEditor, ShareModal
-server/src/
-  ot/serverDocument.js    server side: history, catch-up, de-duplication
-  sockets/                live edits, cursors, presence, saving
-  utils/access.js         owner / editor / viewer rules
-  controllers/ routes/ models/ middleware/
-```
+## Design decisions
+
+- **OT instead of a CRDT library (like Yjs)** — building the algorithm was the goal, and with a central server OT is simpler and lighter: the server's order is the single source of truth.
+- **One edit in flight per client** — keeps the server's job simple and the protocol easy to prove correct; typing during a round-trip is merged into one edit.
+- **Edits cover the whole document** — every edit is self-checking, so a mismatched edit is rejected instead of corrupting the text.
+- **Live documents in memory, saved in batches** — fast typing, at most a couple of seconds at risk in a hard crash.
+- **Security on the server for every edit** — the UI hides editing for viewers, but the server is what enforces it.
+
+---
 
 ## Known limitations
 
-- Plain text only (no bold or headings yet)
-- Single server instance — scaling out would need Redis and a Socket.IO adapter
+- Plain text only — no bold, headings or lists yet
+- Single server instance — scaling out would need a Redis adapter for Socket.IO and routing each document to one server
+- A client offline for longer than the last 500 edits reloads the document; its unsent edits are discarded (the user is told)
 - Gmail-only signup, but no email verification or password reset yet
 - JWT stored in `localStorage` rather than httpOnly cookies
 
+## What's next
+
+- Version history with restore
+- Collaborative undo / redo
+- Rich text (bold, italic, headings)
+- "Sign in with Google"
+- A live drawing layer on documents
+
+---
+
 ## Running locally
 
-Requires Node.js 20+ and a MongoDB connection string.
+Requires **Node.js 20+** and a MongoDB connection string (local or a free MongoDB Atlas cluster).
 
 ```bash
 git clone https://github.com/Prajwalwho/SyncWrite.git
@@ -168,6 +276,18 @@ cd Client && npm install && npm run dev    # terminal 2
 ```
 
 Open http://localhost:5173, sign up, create a document, and open it in a second window.
+
+## Deployment
+
+| Part | Platform | Notes |
+|---|---|---|
+| Frontend | Vercel | Root directory `Client`, env `VITE_API_URL`; `vercel.json` makes refresh and share links work |
+| Backend | Render | Root directory `server`, env `MONGO_URI`, `JWT_SECRET`, `FRONTEND_URL` |
+| Database | MongoDB Atlas | Free cluster |
+
+A free cron job pings `/health` every 10 minutes to reduce cold starts.
+
+---
 
 ## License
 
