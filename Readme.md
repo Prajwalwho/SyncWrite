@@ -7,7 +7,6 @@ Several people can type in the same document at once, see each other's cursors, 
 
 > The backend runs on Render's free tier — the first request after idle time can take up to a minute while the server wakes up.
 
-<!-- Record a ~10 second GIF of two windows typing together and save it as Client/public/demo.gif -->
 ![Two windows editing the same document in real time](Client/public/demo.gif)
 
 ---
@@ -21,6 +20,18 @@ Several people can type in the same document at once, see each other's cursors, 
 | **3 roles** (owner, editor, viewer) + link sharing | enforced on every REST request and every WebSocket edit |
 | **≤ 2 seconds** of unsaved work at risk | throttled saves + saving everything on server shutdown |
 | **OT engine written from scratch** | the same file runs in the browser and on the server |
+
+---
+
+## Screenshots
+
+| Editor with live cursors | Sharing |
+|---|---|
+| ![Editor with another user's live cursor](Client/public/screenshot-editor.png) | ![Share window with roles and link access](Client/public/screenshot-share.png) |
+
+| Dashboard |
+|---|
+| ![Dashboard with my documents and shared documents](Client/public/screenshot-dashboard.png) |
 
 ---
 
